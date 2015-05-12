@@ -1,0 +1,72 @@
+Autoencoders are neural networks that can be trained in an unsupervised manner. The input and the output clamped to both ends of the autoencoder are the same. The information is pressed through the central bottleneck layer. The activations of neurons in the central layer can be considered a compressed representation of the data. We train autoencoders as follows. We start with a single layer of neurons. Then 
+we keep unfolding the innermost layer, eventually train every new layer separately, and then tune the whole network using backpropagation. Furthermore, we have the possibility to train the final inner layer as
+an Restricted Boltzmann Machine (RBM) or to tune it as a separate autoencoder with one single layer. We can also tune the whole network using backpropagation. The trained network can have different depths and different
+dimensions of layers. Obviously, if one autoencoder arises as an unfolded version of another autoencoder, models will share some common intermediate results when executed. We want to briefly sketch how one would
+approach the training of the family of autoencoders using the Scavenger framework. First, we have to define the atomic algorithms /unfold/, /trainInnerAsRbm/, /tuneInnerAsAnn/, /tuneWholeNetwork/. For this, we can either define new classes that implement the AtomicAlgorithm interface:
+
+#+BEGIN_QUOTE
+case class TuneInner extends Algorithm[(Data, Autoencoder), Autoencoder] {
+    def identifier = formalccc.Atom("tuneInner")
+    def difficulty = Parallel
+    def cachingPolicy = CacheGlobally
+    def apply(dataAndEnc: (Data, Autoencoder), ctx: Context):
+    Future[Autoencoder] = {...}
+}
+#+END_QUOTE
+
+or use special inline-constructors that transform simple functions into algorithms:
+
+#+BEGIN_QUOTE
+val unfold = cheap("unfold"){
+    (a: Autoencoder) => a.unfoldInnerLayer
+}
+#+END_QUOTE
+
+The second method is more appropriate for the simpler atomic algorithms. The implementation of iterative optimization methods requires some more work. The reason is that we have to transform synchronous /while/ loops into asynchronous code. For this, the Scavenger framework provides asynchronous control structures like 
+/async_while/. In an iterative optimization method like backpropagation, we have to replace all /while/ that have a body that requires substantial computation time by /async_while/. Furthermore, we have to chain asynchronous calls by /Future/s /flatMap/ instead of usual semicolons:
+
+#+BEGIN_QUOTE
+case class Backpropagation extends Algorithm[(Data, Autoencoder), Autoencoder] {
+    ...
+    def apply(da: (Data, Autoencoder), ctx: Context):
+    Future[Autoencoder] = {
+        async_while(predicate) {/* submitting ad-hoc jobs to `ctx`, waiting for results*/}.flatMap{...}
+#+END_QUOTE
+
+
+When all the basic atomic algorithms are defined, we might want to partially apply some of them to the data, so that we have a uniform collection of algorithms that map /Autoencoder/s to new /Autoencoder/s, and do
+not require any extra input:
+
+#+BEGIN_QUOTE
+val data = Computation("theData") { /* load data from file */ }
+val tuneWholeWithData = tuneWholeNetwork.partialFst(data)
+#+END_QUOTE
+
+Now suppose that we have an implementation that trains an autoencoder with a specified training strategy:
+
+#+BEGIN_QUOTE
+def autoencoder(trainingStrategy: Algorithm[Autoencoder, Autoencoder],numLayers): Computation[Autoencoder] = {...}
+#+END_QUOTE
+
+Since we do not know which combination performs best according to some error measure, we generate every possible combination of /trainInnerAsRbm/, /tuneInnerAsAnn/ and a identity operation \texttt{Id}:
+
+#+BEGIN_QUOTE
+val strategies = for {
+    f <- List(trainInnerAsRbmWithData, Id)
+    g <- List(tuneInnerAsAnnWithData, Id)
+    h <- List(tuneWholeWithData, Id)
+} yield (h o g o f)
+#+END_QUOTE
+
+Now we submit lot of autoencoder-jobs to the Scavenger framework. We vary the depth and the training strategy.
+
+#+BEGIN_QUOTE
+val futures = for {
+    s <- strategies
+    n <- List(2,3,4,5)
+} scavengerContext.submit(autoencoder(s, n))
+val allResults = Future.sequence(futures)
+val results = Await.result(allResults)
+#+END_QUOTE
+
+After this, depending on how we are executing the application, we could issue some cleanup instructions and shut down the system.
